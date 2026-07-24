@@ -139,9 +139,24 @@ fn extract_pem_certificates(xml: &str) -> Vec<Vec<u8>> {
     certs
 }
 
+fn has_pem_private_key(xml: &str) -> bool {
+    let begin = xml.contains("-----BEGIN EC PRIVATE KEY-----")
+        || xml.contains("-----BEGIN PRIVATE KEY-----")
+        || xml.contains("-----BEGIN RSA PRIVATE KEY-----");
+    let end = xml.contains("-----END EC PRIVATE KEY-----")
+        || xml.contains("-----END PRIVATE KEY-----")
+        || xml.contains("-----END RSA PRIVATE KEY-----");
+    begin && end
+}
+
 fn parse_keybox_chain(xml: &str) -> Option<Vec<u8>> {
     if !xml.contains("<AndroidAttestation>") || !xml.contains("<CertificateChain>") {
         warn!("integrity_spoof: keybox missing AndroidAttestation/CertificateChain");
+        return None;
+    }
+    if !has_pem_private_key(xml) {
+        // Refuse keyboxes without a private key PEM; retain previous material via caller.
+        warn!("integrity_spoof: keybox missing PEM private key");
         return None;
     }
     let certs = extract_pem_certificates(xml);
