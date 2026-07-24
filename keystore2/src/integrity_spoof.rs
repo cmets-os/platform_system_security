@@ -233,30 +233,51 @@ fn caller_is_spoof_enabled(uid: AppUid, enabled: &[String]) -> bool {
     pkgs.iter().any(|p| enabled.iter().any(|e| e == p))
 }
 
-/// If the caller is in the spoof set and a user keybox is loaded, replace the attestation
-/// certificate chain with the imported keybox chain. On any failure, leave the original chain.
-pub fn maybe_inject_attestation_chain(caller_uid: AppUid, creation: &mut KeyCreationResult) {
-    let inject = with_state(|state| {
-        if !caller_is_spoof_enabled(caller_uid, &state.enabled_packages) {
-            return None;
-        }
-        state.cert_chain_der.clone()
-    });
-
-    let Some(chain_der) = inject else {
-        return;
-    };
-
-    // Mirror RKP packing: stuff concatenated DER into a single Certificate entry.
-    creation.certificateChain = vec![Certificate { encodedCertificate: chain_der }];
-    info!(
-        "integrity_spoof: injected keybox attestation chain for uid {}",
-        caller_uid.0
-    );
+enum InjectDecision {
+    Skip,
+    /// Spoof enabled but keybox missing/unusable — leave TEE/RKP chain (props-only fallback).
+    FallbackNoKeybox,
+    Inject(Vec<u8>),
 }
 
-/// Force a reload on next use (used by tests / explicit hot-reload paths).
-#[allow(dead_code)]
+fn decide_inject(caller_uid: AppUid) -> InjectDecision {
+    with_state(|state| {
+        if !caller_is_spoof_enabled(caller_uid, &state.enabled_packages) {
+            return InjectDecision::Skip;
+        }
+        match &state.cert_chain_der {
+            Some(chain) if !chain.is_empty() => InjectDecision::Inject(chain.clone()),
+            _ => InjectDecision::FallbackNoKeybox,
+        }
+    })
+}
+
+/// If the caller is in the spoof set and a user keybox is loaded, replace the attestation
+/// certificate chain with the imported keybox chain. On any failure, leave the original chain
+/// (props-only / stock attestation fallback). Hot-reload is driven by keybox / enabled_packages /
+/// reload_token mtimes under `/data/misc/integrity_spoof`.
+pub fn maybe_inject_attestation_chain(caller_uid: AppUid, creation: &mut KeyCreationResult) {
+    match decide_inject(caller_uid) {
+        InjectDecision::Skip => {}
+        InjectDecision::FallbackNoKeybox => {
+            warn!(
+                "integrity_spoof: uid {} spoof-enabled but no usable keybox; keeping original chain",
+                caller_uid.0
+            );
+        }
+        InjectDecision::Inject(chain_der) => {
+            // Mirror RKP packing: stuff concatenated DER into a single Certificate entry.
+            creation.certificateChain =
+                vec![Certificate { encodedCertificate: chain_der }];
+            info!(
+                "integrity_spoof: injected keybox attestation chain for uid {}",
+                caller_uid.0
+            );
+        }
+    }
+}
+
+/// Drop cached keybox/policy so the next attestation re-reads store files (hot-reload).
 pub fn invalidate_cache() {
     let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
     *guard = None;
