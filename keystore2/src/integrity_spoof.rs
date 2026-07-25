@@ -27,9 +27,9 @@ use std::fs;
 use std::sync::Mutex;
 use std::time::SystemTime;
 
-const KEYBOX_PATH: &str = "/data/misc/integrity_spoof/keybox.xml";
-const ENABLED_PACKAGES_PATH: &str = "/data/misc/integrity_spoof/enabled_packages";
-const RELOAD_TOKEN_PATH: &str = "/data/misc/integrity_spoof/reload_token";
+const KEYBOX_PATH: &str = "/data/misc/gms_attest_cfg/keybox.xml";
+const ENABLED_PACKAGES_PATH: &str = "/data/misc/gms_attest_cfg/enabled_packages";
+const RELOAD_TOKEN_PATH: &str = "/data/misc/gms_attest_cfg/reload_token";
 
 struct SpoofState {
     keybox_mtime: Option<SystemTime>,
@@ -270,7 +270,7 @@ fn decide_inject(caller_uid: AppUid) -> InjectDecision {
 /// If the caller is in the spoof set and a user keybox is loaded, replace the attestation
 /// certificate chain with the imported keybox chain. On any failure, leave the original chain
 /// (props-only / stock attestation fallback). Hot-reload is driven by keybox / enabled_packages /
-/// reload_token mtimes under `/data/misc/integrity_spoof`.
+/// reload_token mtimes under `/data/misc/gms_attest_cfg`.
 pub fn maybe_inject_attestation_chain(caller_uid: AppUid, creation: &mut KeyCreationResult) {
     match decide_inject(caller_uid) {
         InjectDecision::Skip => {}
