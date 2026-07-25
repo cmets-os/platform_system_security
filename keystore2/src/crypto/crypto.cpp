@@ -21,14 +21,20 @@
 #include <assert.h>
 #include <log/log.h>
 #include <openssl/aes.h>
+#include <openssl/bio.h>
 #include <openssl/ec.h>
 #include <openssl/ec_key.h>
 #include <openssl/ecdh.h>
 #include <openssl/evp.h>
 #include <openssl/hkdf.h>
 #include <openssl/hmac.h>
+#include <openssl/pem.h>
 #include <openssl/rand.h>
 #include <openssl/x509.h>
+
+#include <certificate_utils.h>
+
+#include <string.h>
 
 #include <vector>
 
@@ -318,4 +324,81 @@ int extractSubjectFromCertificate(const uint8_t* cert_buf, size_t cert_len, uint
     // subject_buf has enough space.
     uint8_t* tmp = subject_buf;
     return i2d_X509_NAME(subject, &tmp);
+}
+
+int resignAttestationLeaf(const uint8_t* leaf_der, size_t leaf_len, const uint8_t* ca_der,
+                          size_t ca_len, const uint8_t* key_pem, size_t key_pem_len,
+                          uint8_t* out_buf, size_t out_buf_len) {
+    if (!leaf_der || !ca_der || !key_pem || !out_buf) {
+        ALOGE("resignAttestationLeaf: received null pointer");
+        return 0;
+    }
+    if (leaf_len == 0 || ca_len == 0 || key_pem_len == 0) {
+        ALOGE("resignAttestationLeaf: empty input");
+        return 0;
+    }
+
+    const uint8_t* p = leaf_der;
+    bssl::UniquePtr<X509> leaf(d2i_X509(nullptr, &p, leaf_len));
+    if (!leaf) {
+        ALOGE("resignAttestationLeaf: failed to parse leaf certificate");
+        return 0;
+    }
+
+    p = ca_der;
+    bssl::UniquePtr<X509> ca(d2i_X509(nullptr, &p, ca_len));
+    if (!ca) {
+        ALOGE("resignAttestationLeaf: failed to parse keybox CA certificate");
+        return 0;
+    }
+
+    bssl::UniquePtr<BIO> bio(BIO_new_mem_buf(key_pem, static_cast<int>(key_pem_len)));
+    if (!bio) {
+        ALOGE("resignAttestationLeaf: BIO_new_mem_buf failed");
+        return 0;
+    }
+    bssl::UniquePtr<EVP_PKEY> pkey(PEM_read_bio_PrivateKey(bio.get(), nullptr, nullptr, nullptr));
+    if (!pkey) {
+        ALOGE("resignAttestationLeaf: failed to parse private key PEM");
+        return 0;
+    }
+
+    // Update issuer (+ authority key id) to keybox CA, then sign with keybox key.
+    if (keystore::setIssuer(leaf.get(), ca.get(), true /* addAuthKeyExt */)) {
+        ALOGE("resignAttestationLeaf: setIssuer failed");
+        return 0;
+    }
+    if (keystore::signCert(leaf.get(), pkey.get())) {
+        ALOGE("resignAttestationLeaf: signCert failed");
+        return 0;
+    }
+
+    auto encoded = keystore::encodeCert(leaf.get());
+    if (auto* err = std::get_if<keystore::CertUtilsError>(&encoded)) {
+        (void)err;
+        ALOGE("resignAttestationLeaf: encodeCert failed");
+        return 0;
+    }
+    auto& der = std::get<std::vector<uint8_t>>(encoded);
+    if (der.size() > out_buf_len) {
+        return -static_cast<int>(der.size());
+    }
+    memcpy(out_buf, der.data(), der.size());
+    return static_cast<int>(der.size());
+}
+
+int attestationLeafKeyIsEc(const uint8_t* leaf_der, size_t leaf_len) {
+    if (!leaf_der || leaf_len == 0) {
+        return -1;
+    }
+    const uint8_t* p = leaf_der;
+    bssl::UniquePtr<X509> leaf(d2i_X509(nullptr, &p, leaf_len));
+    if (!leaf) {
+        return -1;
+    }
+    bssl::UniquePtr<EVP_PKEY> pubkey(X509_get_pubkey(leaf.get()));
+    if (!pubkey) {
+        return -1;
+    }
+    return EVP_PKEY_id(pubkey.get()) == EVP_PKEY_EC ? 1 : 0;
 }

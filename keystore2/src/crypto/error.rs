@@ -95,6 +95,14 @@ pub enum Error {
     #[error("Failed to extract certificate subject.")]
     ExtractSubjectFailed,
 
+    /// This is returned if the C implementation of resignAttestationLeaf failed.
+    #[error("Failed to resign attestation leaf.")]
+    ResignAttestationFailed,
+
+    /// This is returned if the C implementation of attestationLeafKeyIsEc failed.
+    #[error("Failed to inspect attestation leaf key type.")]
+    AttestationLeafKeyTypeFailed,
+
     /// This is returned if the C implementation of hmacSha256 failed.
     #[error("Failed to calculate HMAC-SHA256.")]
     HmacSha256Failed,

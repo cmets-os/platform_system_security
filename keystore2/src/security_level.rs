@@ -813,7 +813,7 @@ impl KeystoreSecurityLevel {
         let challenge_present = params.iter().any(|kp| kp.tag == Tag::ATTESTATION_CHALLENGE);
         let mut creation_result = creation_result;
         if challenge_present {
-            crate::integrity_spoof::maybe_inject_attestation_chain(
+            crate::integrity_spoof::maybe_resign_attestation_chain(
                 caller_uid,
                 &mut creation_result,
             );

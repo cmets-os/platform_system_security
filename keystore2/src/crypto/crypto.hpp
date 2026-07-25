@@ -62,28 +62,44 @@ extern "C" {
 
   EC_POINT* ECPOINTOct2Point(const uint8_t *buf, size_t len);
 
-}
+  // Parse a DER-encoded X.509 certificate contained in cert_buf, with length
+  // cert_len, extract the subject, DER-encode it and write the result to
+  // subject_buf, which has subject_buf_len capacity.
+  //
+  // Because the length of the subject is unknown, and because we'd like to (a) be
+  // able to handle subjects of any size and (b) avoid parsing the certificate
+  // twice most of the time, once to discover the length and once to parse it, the
+  // return value is overloaded.
+  //
+  // If the return value > 0 it specifies the number of bytes written into
+  // subject_buf; the operation was successful.
+  //
+  // If the return value == 0, certificate parsing failed unrecoverably.  The
+  // reason will be logged.
+  //
+  // If the return value < 0, the operation failed because the subject size >
+  // subject_buf_len.  The return value is -(subject_size), where subject_size is
+  // the size of the extracted DER-encoded subject field.  Call
+  // extractSubjectFromCertificate again with a sufficiently-large buffer.
+  int extractSubjectFromCertificate(const uint8_t* cert_buf, size_t cert_len,
+                                    uint8_t* subject_buf, size_t subject_buf_len);
 
-// Parse a DER-encoded X.509 certificate contained in cert_buf, with length
-// cert_len, extract the subject, DER-encode it and write the result to
-// subject_buf, which has subject_buf_len capacity.
-//
-// Because the length of the subject is unknown, and because we'd like to (a) be
-// able to handle subjects of any size and (b) avoid parsing the certificate
-// twice most of the time, once to discover the length and once to parse it, the
-// return value is overloaded.
-//
-// If the return value > 0 it specifies the number of bytes written into
-// subject_buf; the operation was successful.
-//
-// If the return value == 0, certificate parsing failed unrecoverably.  The
-// reason will be logged.
-//
-// If the return value < 0, the operation failed because the subject size >
-// subject_buf_len.  The return value is -(subject_size), where subject_size is
-// the size of the extracted DER-encoded subject field.  Call
-// extractSubjectFromCertificate again with a sufficiently-large buffer.
-int extractSubjectFromCertificate(const uint8_t* cert_buf, size_t cert_len,
-                                  uint8_t* subject_buf, size_t subject_buf_len);
+  // Re-issue an attestation leaf under the keybox CA and sign with the keybox
+  // private key (TrickyStore-style leaf hacking).
+  //
+  // leaf_der / ca_der: DER-encoded X.509 certificates.
+  // key_pem: PEM-encoded EC/RSA private key (PKCS#1 or PKCS#8).
+  //
+  // Return value overloaded like extractSubjectFromCertificate:
+  //   > 0  — bytes written to out_buf
+  //   == 0 — unrecoverable failure (logged)
+  //   < 0  — -(needed size); call again with a larger out_buf
+  int resignAttestationLeaf(const uint8_t* leaf_der, size_t leaf_len, const uint8_t* ca_der,
+                            size_t ca_len, const uint8_t* key_pem, size_t key_pem_len,
+                            uint8_t* out_buf, size_t out_buf_len);
+
+  // Returns 1 if the leaf public key is EC, 0 if not (e.g. RSA), -1 on parse error.
+  int attestationLeafKeyIsEc(const uint8_t* leaf_der, size_t leaf_len);
+}
 
 #endif  //  __CRYPTO_H__

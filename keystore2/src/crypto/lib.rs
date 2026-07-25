@@ -19,10 +19,11 @@ mod error;
 pub mod zvec;
 pub use error::Error;
 use keystore2_crypto_bindgen::{
-    extractSubjectFromCertificate, hmacSha256, randomBytes, AES_gcm_decrypt, AES_gcm_encrypt,
-    ECDHComputeKey, ECKEYGenerateKey, ECKEYMarshalPrivateKey, ECKEYParsePrivateKey,
-    ECPOINTOct2Point, ECPOINTPoint2Oct, EC_KEY_free, EC_KEY_get0_public_key, EC_POINT_free,
-    HKDFExpand, HKDFExtract, EC_KEY, EC_POINT, EVP_MAX_MD_SIZE, PBKDF2,
+    attestationLeafKeyIsEc, extractSubjectFromCertificate, hmacSha256, randomBytes,
+    resignAttestationLeaf, AES_gcm_decrypt, AES_gcm_encrypt, ECDHComputeKey, ECKEYGenerateKey,
+    ECKEYMarshalPrivateKey, ECKEYParsePrivateKey, ECPOINTOct2Point, ECPOINTPoint2Oct, EC_KEY_free,
+    EC_KEY_get0_public_key, EC_POINT_free, HKDFExpand, HKDFExtract, EC_KEY, EC_POINT,
+    EVP_MAX_MD_SIZE, PBKDF2,
 };
 use std::convert::TryFrom;
 use std::convert::TryInto;
@@ -501,6 +502,63 @@ pub fn parse_subject_from_certificate(cert_buf: &[u8]) -> Result<Vec<u8>, Error>
     retval.truncate(safe_size);
 
     Ok(retval)
+}
+
+/// Re-issue an attestation leaf under a keybox CA and sign with the keybox private key.
+pub fn resign_attestation_leaf(
+    leaf_der: &[u8],
+    ca_der: &[u8],
+    key_pem: &[u8],
+) -> Result<Vec<u8>, Error> {
+    // Typical attestation leaves are well under 4 KiB; grow if needed.
+    let mut out = vec![0u8; 4096];
+    let mut size = unsafe {
+        resignAttestationLeaf(
+            leaf_der.as_ptr(),
+            leaf_der.len(),
+            ca_der.as_ptr(),
+            ca_der.len(),
+            key_pem.as_ptr(),
+            key_pem.len(),
+            out.as_mut_ptr(),
+            out.len(),
+        )
+    };
+    if size == 0 {
+        return Err(Error::ResignAttestationFailed);
+    }
+    if size < 0 {
+        let needed = usize::try_from(-size).map_err(|_e| Error::ResignAttestationFailed)?;
+        out = vec![0u8; needed];
+        size = unsafe {
+            resignAttestationLeaf(
+                leaf_der.as_ptr(),
+                leaf_der.len(),
+                ca_der.as_ptr(),
+                ca_der.len(),
+                key_pem.as_ptr(),
+                key_pem.len(),
+                out.as_mut_ptr(),
+                out.len(),
+            )
+        };
+        if size <= 0 {
+            return Err(Error::ResignAttestationFailed);
+        }
+    }
+    let safe_size = usize::try_from(size).map_err(|_e| Error::ResignAttestationFailed)?;
+    out.truncate(safe_size);
+    Ok(out)
+}
+
+/// Returns true if the leaf certificate's public key is EC.
+pub fn attestation_leaf_key_is_ec(leaf_der: &[u8]) -> Result<bool, Error> {
+    let rc = unsafe { attestationLeafKeyIsEc(leaf_der.as_ptr(), leaf_der.len()) };
+    match rc {
+        1 => Ok(true),
+        0 => Ok(false),
+        _ => Err(Error::AttestationLeafKeyTypeFailed),
+    }
 }
 
 #[cfg(test)]

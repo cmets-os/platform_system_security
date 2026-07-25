@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Keybox-backed attestation chain injection for Play Integrity spoof.
-// User-imported keybox only; never ships a default leaked keybox.
+// Keybox-backed attestation leaf resign for Play Integrity spoof.
+// ROM may seed an AOSP software keybox; hardware keyboxes are user-imported only.
 
-//! Integrity spoof helpers for keystore2 attestation.
+//! Integrity spoof helpers for keystore2 attestation resign.
 
 use crate::utils::AppUid;
 use android_hardware_security_keymint::aidl::android::hardware::security::keymint::Certificate::Certificate;
@@ -31,12 +31,18 @@ const KEYBOX_PATH: &str = "/data/misc/gms_attest_cfg/keybox.xml";
 const ENABLED_PACKAGES_PATH: &str = "/data/misc/gms_attest_cfg/enabled_packages";
 const RELOAD_TOKEN_PATH: &str = "/data/misc/gms_attest_cfg/reload_token";
 
+/// Per-algorithm keybox material (PEM private key + DER cert chain, CA/leaf first).
+struct AlgoKeybox {
+    key_pem: Vec<u8>,
+    certs_der: Vec<Vec<u8>>,
+}
+
 struct SpoofState {
     keybox_mtime: Option<SystemTime>,
     reload_mtime: Option<SystemTime>,
     enabled_mtime: Option<SystemTime>,
-    /// Concatenated DER certificates from the imported keybox (leaf → root order as in XML).
-    cert_chain_der: Option<Vec<u8>>,
+    ecdsa: Option<AlgoKeybox>,
+    rsa: Option<AlgoKeybox>,
     enabled_packages: Vec<String>,
 }
 
@@ -46,9 +52,14 @@ impl SpoofState {
             keybox_mtime: None,
             reload_mtime: None,
             enabled_mtime: None,
-            cert_chain_der: None,
+            ecdsa: None,
+            rsa: None,
             enabled_packages: Vec::new(),
         }
+    }
+
+    fn has_usable_keybox(&self) -> bool {
+        self.ecdsa.is_some() || self.rsa.is_some()
     }
 }
 
@@ -118,6 +129,24 @@ fn decode_base64_std(input: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+fn extract_pem_block(xml: &str, begin: &str, end: &str) -> Option<Vec<u8>> {
+    let start = xml.find(begin)?;
+    let rest = &xml[start..];
+    let end_idx = rest.find(end)?;
+    let block = &rest[..end_idx + end.len()];
+    // Normalize: drop leading whitespace on each line (XML indentation).
+    let mut cleaned = String::with_capacity(block.len());
+    for line in block.lines() {
+        let t = line.trim();
+        if t.is_empty() {
+            continue;
+        }
+        cleaned.push_str(t);
+        cleaned.push('\n');
+    }
+    Some(cleaned.into_bytes())
+}
+
 fn extract_pem_certificates(xml: &str) -> Vec<Vec<u8>> {
     let mut certs = Vec::new();
     let mut rest = xml;
@@ -139,36 +168,86 @@ fn extract_pem_certificates(xml: &str) -> Vec<Vec<u8>> {
     certs
 }
 
-fn has_pem_private_key(xml: &str) -> bool {
-    let begin = xml.contains("-----BEGIN EC PRIVATE KEY-----")
-        || xml.contains("-----BEGIN PRIVATE KEY-----")
-        || xml.contains("-----BEGIN RSA PRIVATE KEY-----");
-    let end = xml.contains("-----END EC PRIVATE KEY-----")
-        || xml.contains("-----END PRIVATE KEY-----")
-        || xml.contains("-----END RSA PRIVATE KEY-----");
-    begin && end
+fn extract_private_key_pem(section: &str) -> Option<Vec<u8>> {
+    if let Some(pem) =
+        extract_pem_block(section, "-----BEGIN EC PRIVATE KEY-----", "-----END EC PRIVATE KEY-----")
+    {
+        return Some(pem);
+    }
+    if let Some(pem) =
+        extract_pem_block(section, "-----BEGIN RSA PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----")
+    {
+        return Some(pem);
+    }
+    extract_pem_block(section, "-----BEGIN PRIVATE KEY-----", "-----END PRIVATE KEY-----")
 }
 
-fn parse_keybox_chain(xml: &str) -> Option<Vec<u8>> {
+fn parse_algo_section(section: &str) -> Option<AlgoKeybox> {
+    let key_pem = extract_private_key_pem(section)?;
+    let certs_der = extract_pem_certificates(section);
+    if certs_der.is_empty() {
+        warn!("integrity_spoof: key section has no certificates");
+        return None;
+    }
+    Some(AlgoKeybox { key_pem, certs_der })
+}
+
+/// Split keybox XML into `<Key algorithm="...">...</Key>` sections.
+fn iter_key_sections(xml: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<Key ") {
+        rest = &rest[start..];
+        let Some(tag_end) = rest.find('>') else {
+            break;
+        };
+        let open_tag = &rest[..=tag_end];
+        let algo = if open_tag.contains("algorithm=\"ecdsa\"") {
+            "ecdsa"
+        } else if open_tag.contains("algorithm=\"rsa\"") {
+            "rsa"
+        } else {
+            rest = &rest[tag_end + 1..];
+            continue;
+        };
+        rest = &rest[tag_end + 1..];
+        let Some(close) = rest.find("</Key>") else {
+            break;
+        };
+        let body = rest[..close].to_string();
+        rest = &rest[close + "</Key>".len()..];
+        out.push((algo.to_string(), body));
+    }
+    out
+}
+
+fn parse_keybox(xml: &str) -> (Option<AlgoKeybox>, Option<AlgoKeybox>) {
     if !xml.contains("<AndroidAttestation>") || !xml.contains("<CertificateChain>") {
         warn!("integrity_spoof: keybox missing AndroidAttestation/CertificateChain");
-        return None;
+        return (None, None);
     }
-    if !has_pem_private_key(xml) {
-        // Refuse keyboxes without a private key PEM; retain previous material via caller.
-        warn!("integrity_spoof: keybox missing PEM private key");
-        return None;
+    let mut ecdsa = None;
+    let mut rsa = None;
+    for (algo, section) in iter_key_sections(xml) {
+        match parse_algo_section(&section) {
+            Some(mat) if algo == "ecdsa" && ecdsa.is_none() => ecdsa = Some(mat),
+            Some(mat) if algo == "rsa" && rsa.is_none() => rsa = Some(mat),
+            Some(_) => {}
+            None => warn!("integrity_spoof: failed to parse keybox Key algorithm={algo}"),
+        }
     }
-    let certs = extract_pem_certificates(xml);
-    if certs.is_empty() {
-        warn!("integrity_spoof: keybox has no certificates");
-        return None;
+    if ecdsa.is_none() && rsa.is_none() {
+        // Fallback: whole-document private key + certs (single-key keyboxes).
+        if let Some(mat) = parse_algo_section(xml) {
+            let pem = String::from_utf8_lossy(&mat.key_pem);
+            if pem.contains("EC PRIVATE KEY") {
+                ecdsa = Some(mat);
+            } else {
+                rsa = Some(mat);
+            }
+        }
     }
-    let mut concat = Vec::new();
-    for c in certs {
-        concat.extend_from_slice(&c);
-    }
-    Some(concat)
+    (ecdsa, rsa)
 }
 
 fn reload_state(state: &mut SpoofState) {
@@ -181,27 +260,30 @@ fn reload_state(state: &mut SpoofState) {
     state.enabled_mtime = enabled_mtime;
 
     match fs::read_to_string(KEYBOX_PATH) {
-        Ok(xml) => match parse_keybox_chain(&xml) {
-            Some(chain) => {
+        Ok(xml) => {
+            let (ecdsa, rsa) = parse_keybox(&xml);
+            if ecdsa.is_some() || rsa.is_some() {
                 info!(
-                    "integrity_spoof: loaded keybox chain ({} bytes), {} enabled packages",
-                    chain.len(),
+                    "integrity_spoof: loaded keybox (ecdsa={}, rsa={}), {} enabled packages",
+                    ecdsa.is_some(),
+                    rsa.is_some(),
                     state.enabled_packages.len()
                 );
-                state.cert_chain_der = Some(chain);
+                state.ecdsa = ecdsa;
+                state.rsa = rsa;
                 state.keybox_mtime = keybox_mtime;
-            }
-            None => {
-                // Keep previous chain on parse failure (hot-reload fallback).
+            } else {
+                // Keep previous material on parse failure (hot-reload fallback).
                 warn!("integrity_spoof: keybox parse failed; retaining previous material if any");
-                if state.cert_chain_der.is_none() {
+                if !state.has_usable_keybox() {
                     state.keybox_mtime = keybox_mtime;
                 }
             }
-        },
+        }
         Err(_) => {
-            // Missing keybox → props-only path; clear chain.
-            state.cert_chain_der = None;
+            // Missing keybox → props-only path; clear material.
+            state.ecdsa = None;
+            state.rsa = None;
             state.keybox_mtime = keybox_mtime;
         }
     }
@@ -248,44 +330,96 @@ fn caller_is_spoof_enabled(uid: AppUid, enabled: &[String]) -> bool {
     pkgs.iter().any(|p| enabled.iter().any(|e| e == p))
 }
 
-enum InjectDecision {
+fn resign_leaf(leaf_der: &[u8], ca_der: &[u8], key_pem: &[u8]) -> Option<Vec<u8>> {
+    match keystore2_crypto::resign_attestation_leaf(leaf_der, ca_der, key_pem) {
+        Ok(der) => Some(der),
+        Err(e) => {
+            warn!("integrity_spoof: resign failed: {e}");
+            None
+        }
+    }
+}
+
+enum ResignDecision {
     Skip,
     /// Spoof enabled but keybox missing/unusable — leave TEE/RKP chain (props-only fallback).
     FallbackNoKeybox,
-    Inject(Vec<u8>),
+    /// Resign failed — keep original KeyMint chain (do not static-inject).
+    FallbackResignFailed,
+    Resign { new_leaf: Vec<u8>, chain: Vec<Vec<u8>> },
 }
 
-fn decide_inject(caller_uid: AppUid) -> InjectDecision {
+fn try_resign_algo(algo: &AlgoKeybox, leaf_der: &[u8]) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+    let ca = algo.certs_der.first()?;
+    let new_leaf = resign_leaf(leaf_der, ca, &algo.key_pem)?;
+    Some((new_leaf, algo.certs_der.clone()))
+}
+
+fn decide_resign(caller_uid: AppUid, leaf_der: &[u8]) -> ResignDecision {
     with_state(|state| {
         if !caller_is_spoof_enabled(caller_uid, &state.enabled_packages) {
-            return InjectDecision::Skip;
+            return ResignDecision::Skip;
         }
-        match &state.cert_chain_der {
-            Some(chain) if !chain.is_empty() => InjectDecision::Inject(chain.clone()),
-            _ => InjectDecision::FallbackNoKeybox,
+        if !state.has_usable_keybox() {
+            return ResignDecision::FallbackNoKeybox;
         }
+        let prefer_ec = keystore2_crypto::attestation_leaf_key_is_ec(leaf_der).unwrap_or(true);
+        let (first, second) = if prefer_ec {
+            (state.ecdsa.as_ref(), state.rsa.as_ref())
+        } else {
+            (state.rsa.as_ref(), state.ecdsa.as_ref())
+        };
+        if let Some(algo) = first {
+            if let Some((new_leaf, chain)) = try_resign_algo(algo, leaf_der) {
+                return ResignDecision::Resign { new_leaf, chain };
+            }
+        }
+        if let Some(algo) = second {
+            if let Some((new_leaf, chain)) = try_resign_algo(algo, leaf_der) {
+                return ResignDecision::Resign { new_leaf, chain };
+            }
+        }
+        ResignDecision::FallbackResignFailed
     })
 }
 
-/// If the caller is in the spoof set and a user keybox is loaded, replace the attestation
-/// certificate chain with the imported keybox chain. On any failure, leave the original chain
-/// (props-only / stock attestation fallback). Hot-reload is driven by keybox / enabled_packages /
-/// reload_token mtimes under `/data/misc/gms_attest_cfg`.
-pub fn maybe_inject_attestation_chain(caller_uid: AppUid, creation: &mut KeyCreationResult) {
-    match decide_inject(caller_uid) {
-        InjectDecision::Skip => {}
-        InjectDecision::FallbackNoKeybox => {
+/// If the caller is in the spoof set and a keybox with usable private key is loaded, re-sign the
+/// KeyMint attestation leaf with that key and attach the keybox certificate chain. On missing
+/// keybox or resign failure, leave the original chain (props-only / stock attestation). Hot-reload
+/// is driven by keybox / enabled_packages / reload_token mtimes under `/data/misc/gms_attest_cfg`.
+pub fn maybe_resign_attestation_chain(caller_uid: AppUid, creation: &mut KeyCreationResult) {
+    if creation.certificateChain.is_empty() {
+        return;
+    }
+    let leaf_der = creation.certificateChain[0].encodedCertificate.clone();
+    if leaf_der.is_empty() {
+        return;
+    }
+
+    match decide_resign(caller_uid, &leaf_der) {
+        ResignDecision::Skip => {}
+        ResignDecision::FallbackNoKeybox => {
             warn!(
                 "integrity_spoof: uid {} spoof-enabled but no usable keybox; keeping original chain",
                 caller_uid.0
             );
         }
-        InjectDecision::Inject(chain_der) => {
-            // Mirror RKP packing: stuff concatenated DER into a single Certificate entry.
-            creation.certificateChain =
-                vec![Certificate { encodedCertificate: chain_der }];
+        ResignDecision::FallbackResignFailed => {
+            warn!(
+                "integrity_spoof: uid {} resign failed; keeping original KeyMint chain",
+                caller_uid.0
+            );
+        }
+        ResignDecision::Resign { new_leaf, chain } => {
+            // Leaf as entry[0]; remainder as individual cert entries (store_new_key untangles).
+            let mut out = Vec::with_capacity(1 + chain.len());
+            out.push(Certificate { encodedCertificate: new_leaf });
+            for c in chain {
+                out.push(Certificate { encodedCertificate: c });
+            }
+            creation.certificateChain = out;
             info!(
-                "integrity_spoof: injected keybox attestation chain for uid {}",
+                "integrity_spoof: resigned attestation leaf for uid {}",
                 caller_uid.0
             );
         }
