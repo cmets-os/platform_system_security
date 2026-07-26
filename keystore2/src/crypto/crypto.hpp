@@ -100,6 +100,9 @@ extern "C" {
 
   // Returns 1 if the leaf public key is EC, 0 if not (e.g. RSA), -1 on parse error.
   int attestationLeafKeyIsEc(const uint8_t* leaf_der, size_t leaf_len);
+
+  // Return notAfter of a DER X.509 certificate as Unix seconds, or -1 on error.
+  int64_t certNotAfterUnix(const uint8_t* cert_der, size_t cert_len);
 }
 
 #endif  //  __CRYPTO_H__

@@ -103,6 +103,10 @@ pub enum Error {
     #[error("Failed to inspect attestation leaf key type.")]
     AttestationLeafKeyTypeFailed,
 
+    /// This is returned if the C implementation of certNotAfterUnix failed.
+    #[error("Failed to read certificate notAfter.")]
+    CertNotAfterFailed,
+
     /// This is returned if the C implementation of hmacSha256 failed.
     #[error("Failed to calculate HMAC-SHA256.")]
     HmacSha256Failed,

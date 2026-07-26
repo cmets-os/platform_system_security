@@ -87,6 +87,7 @@ rust_bindgen {
         "--allowlist-function=extractSubjectFromCertificate",
         "--allowlist-function=resignAttestationLeaf",
         "--allowlist-function=attestationLeafKeyIsEc",
+        "--allowlist-function=certNotAfterUnix",
         "--allowlist-function=hmacSha256",
         "--allowlist-function=randomBytes",
         "--allowlist-type=EC_KEY",

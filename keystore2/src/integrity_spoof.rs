@@ -349,7 +349,30 @@ enum ResignDecision {
     Resign { new_leaf: Vec<u8>, chain: Vec<Vec<u8>> },
 }
 
+fn signing_cert_expired(algo: &AlgoKeybox) -> bool {
+    let Some(ca) = algo.certs_der.first() else {
+        return true;
+    };
+    match keystore2_crypto::cert_not_after_unix(ca) {
+        Ok(not_after) => {
+            let now = SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            not_after < now
+        }
+        Err(e) => {
+            warn!("integrity_spoof: cannot read signing cert notAfter: {e}");
+            true
+        }
+    }
+}
+
 fn try_resign_algo(algo: &AlgoKeybox, leaf_der: &[u8]) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
+    if signing_cert_expired(algo) {
+        warn!("integrity_spoof: signing cert expired; skipping algorithm");
+        return None;
+    }
     let ca = algo.certs_der.first()?;
     let new_leaf = resign_leaf(leaf_der, ca, &algo.key_pem)?;
     Some((new_leaf, algo.certs_der.clone()))

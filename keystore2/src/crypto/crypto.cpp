@@ -28,6 +28,7 @@
 #include <openssl/evp.h>
 #include <openssl/hkdf.h>
 #include <openssl/hmac.h>
+#include <openssl/asn1.h>
 #include <openssl/pem.h>
 #include <openssl/rand.h>
 #include <openssl/x509.h>
@@ -401,4 +402,27 @@ int attestationLeafKeyIsEc(const uint8_t* leaf_der, size_t leaf_len) {
         return -1;
     }
     return EVP_PKEY_id(pubkey.get()) == EVP_PKEY_EC ? 1 : 0;
+}
+
+int64_t certNotAfterUnix(const uint8_t* cert_der, size_t cert_len) {
+    if (!cert_der || cert_len == 0) {
+        return -1;
+    }
+    const uint8_t* p = cert_der;
+    bssl::UniquePtr<X509> cert(d2i_X509(nullptr, &p, static_cast<long>(cert_len)));
+    if (!cert) {
+        ALOGE("certNotAfterUnix: failed to parse certificate");
+        return -1;
+    }
+    const ASN1_TIME* not_after = X509_get0_notAfter(cert.get());
+    if (!not_after) {
+        ALOGE("certNotAfterUnix: missing notAfter");
+        return -1;
+    }
+    int64_t out = 0;
+    if (!ASN1_TIME_to_posix(not_after, &out)) {
+        ALOGE("certNotAfterUnix: ASN1_TIME_to_posix failed");
+        return -1;
+    }
+    return out;
 }

@@ -19,7 +19,7 @@ mod error;
 pub mod zvec;
 pub use error::Error;
 use keystore2_crypto_bindgen::{
-    attestationLeafKeyIsEc, extractSubjectFromCertificate, hmacSha256, randomBytes,
+    attestationLeafKeyIsEc, certNotAfterUnix, extractSubjectFromCertificate, hmacSha256, randomBytes,
     resignAttestationLeaf, AES_gcm_decrypt, AES_gcm_encrypt, ECDHComputeKey, ECKEYGenerateKey,
     ECKEYMarshalPrivateKey, ECKEYParsePrivateKey, ECPOINTOct2Point, ECPOINTPoint2Oct, EC_KEY_free,
     EC_KEY_get0_public_key, EC_POINT_free, HKDFExpand, HKDFExtract, EC_KEY, EC_POINT,
@@ -559,6 +559,15 @@ pub fn attestation_leaf_key_is_ec(leaf_der: &[u8]) -> Result<bool, Error> {
         0 => Ok(false),
         _ => Err(Error::AttestationLeafKeyTypeFailed),
     }
+}
+
+/// Returns the certificate notAfter as Unix seconds.
+pub fn cert_not_after_unix(cert_der: &[u8]) -> Result<i64, Error> {
+    let rc = unsafe { certNotAfterUnix(cert_der.as_ptr(), cert_der.len()) };
+    if rc < 0 {
+        return Err(Error::CertNotAfterFailed);
+    }
+    Ok(rc)
 }
 
 #[cfg(test)]
