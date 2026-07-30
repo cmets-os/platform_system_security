@@ -512,6 +512,9 @@ pub fn resign_attestation_leaf(
 ) -> Result<Vec<u8>, Error> {
     // Typical attestation leaves are well under 4 KiB; grow if needed.
     let mut out = vec![0u8; 4096];
+
+    // Safety: resignAttestationLeaf reads at most leaf_der/ca_der/key_pem lengths and writes at
+    // most out.len() bytes to out.
     let mut size = unsafe {
         resignAttestationLeaf(
             leaf_der.as_ptr(),
@@ -530,6 +533,8 @@ pub fn resign_attestation_leaf(
     if size < 0 {
         let needed = usize::try_from(-size).map_err(|_e| Error::ResignAttestationFailed)?;
         out = vec![0u8; needed];
+
+        // Safety: same bounds as above; out was resized to the size requested by the first call.
         size = unsafe {
             resignAttestationLeaf(
                 leaf_der.as_ptr(),
@@ -553,6 +558,7 @@ pub fn resign_attestation_leaf(
 
 /// Returns true if the leaf certificate's public key is EC.
 pub fn attestation_leaf_key_is_ec(leaf_der: &[u8]) -> Result<bool, Error> {
+    // Safety: attestationLeafKeyIsEc reads at most leaf_der.len() bytes from leaf_der.
     let rc = unsafe { attestationLeafKeyIsEc(leaf_der.as_ptr(), leaf_der.len()) };
     match rc {
         1 => Ok(true),
@@ -563,6 +569,7 @@ pub fn attestation_leaf_key_is_ec(leaf_der: &[u8]) -> Result<bool, Error> {
 
 /// Returns the certificate notAfter as Unix seconds.
 pub fn cert_not_after_unix(cert_der: &[u8]) -> Result<i64, Error> {
+    // Safety: certNotAfterUnix reads at most cert_der.len() bytes from cert_der.
     let rc = unsafe { certNotAfterUnix(cert_der.as_ptr(), cert_der.len()) };
     if rc < 0 {
         return Err(Error::CertNotAfterFailed);
