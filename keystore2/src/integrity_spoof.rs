@@ -448,9 +448,3 @@ pub fn maybe_resign_attestation_chain(caller_uid: AppUid, creation: &mut KeyCrea
         }
     }
 }
-
-/// Drop cached keybox/policy so the next attestation re-reads store files (hot-reload).
-pub fn invalidate_cache() {
-    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    *guard = None;
-}
